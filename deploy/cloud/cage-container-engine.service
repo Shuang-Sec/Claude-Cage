@@ -9,6 +9,10 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 Environment=DOCKER_CONFIG=%h/.claude-cage/container-engine/client
 Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_STATE_DIR=%t/cage-container-engine/rootlesskit
 Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=gvisor-tap-vsock
+# Build containers create a temporary bridge network on rootless Docker; hosts
+# without the br_netfilter kernel module lack bridge-nf-call-iptables while
+# Cage never publishes host ports or relies on bridge ICC.
+Environment=DOCKER_IGNORE_BR_NETFILTER_ERROR=1
 RuntimeDirectory=cage-container-engine
 RuntimeDirectoryMode=0700
 ExecStart=%h/.claude-cage/container-engine/tools/dockerd-rootless.sh --config-file=%h/.claude-cage/container-engine/daemon.json --data-root=%h/.claude-cage/container-engine/data --exec-root=%t/cage-container-engine/exec --pidfile=%t/cage-container-engine/docker.pid --host=unix://%t/cage-container-engine/docker.sock --storage-driver=overlay2 --exec-opt=native.cgroupdriver=systemd --userland-proxy=false --bridge=none

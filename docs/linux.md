@@ -12,7 +12,7 @@ Ubuntu 22.04 的桌面包采用兼容该系统的构建基线，已在隔离容�
 
 在其他 x86_64 发行版上从源码构建时，`scripts/build-linux.sh` 需要 GTK 3、json-glib、WebKitGTK 4.1（2.40 或更新）的开发文件以及 Go、Node.js、uv，产物位于 `_output/linux-amd64/app`；`scripts/package-linux.sh` 只生成 `.deb`。运行本机环境还需要 QEMU（`qemu-system-x86_64`、`qemu-img`）、OVMF 固件、OpenSSH 客户端、iproute2、systemd 用户会话与 D-Bus 用户会话，包名按发行版自行对应。
 
-Linux ARM64 服务器可以按[部署说明](../deploy/cloud/README.md)用 `deploy/cloud/build-guest.sh` 在本机原生构建云端工作镜像；桌面端的一键部署仍只面向 x86_64 服务器。
+Linux ARM64 服务器可以按[部署说明](../deploy/cloud/README.md)用 `deploy/cloud/build-guest.sh` 在本机原生构建云端工作镜像；官方桌面发行包默认内置 x86_64 云端部署包，包含 ARM64 部署包的构建或私有离线包也可按远端架构部署至 ARM64 服务器。
 
 ## 安装前准备
 

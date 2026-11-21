@@ -40,7 +40,7 @@ func deploymentError(err error) error {
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) {
 		messages := map[int]string{
-			61: "需要 Linux x86_64 服务器，请使用普通 SSH 用户登录",
+			61: "需要 Linux x86_64 或 ARM64 服务器，请使用普通 SSH 用户登录",
 			62: "服务器缺少 rootless 容器所需的用户映射、工具、FUSE、TUN 或 cgroup v2",
 			63: "SSH 用户的 systemd 用户服务不可用",
 			64: "自动部署需要由字母、数字、点、短横线、下划线和斜杠组成的绝对配置路径",
@@ -57,12 +57,61 @@ func deploymentError(err error) error {
 			76: "服务器安装工具失败。详细日志位于配置目录的 cloud-host/build 下",
 			73: "云端 Cage 用户服务启动失败，请检查服务器用户服务日志",
 			77: "服务器的 systemd 用户服务未委派 cpu、memory、pids 控制器。请管理员为 user@<UID>.service 添加 drop-in（如 /etc/systemd/system/user@.service.d/delegate.conf，写入 [Service] 与 Delegate=cpu memory pids），执行 systemctl daemon-reload 后重新登录或重启该用户管理器，再重新部署",
+			78: "云端部署包与服务器 CPU 架构不匹配，请使用匹配该服务器架构的部署包",
 		}
 		if message := messages[exit.ExitStatus()]; message != "" {
 			return failure("cloud_setup_failed", message)
 		}
 	}
 	return failure("server_entry_failed", "云端 Cage 未就绪，请检查服务器上的 Cage 程序、配置路径和用户服务")
+}
+
+func parseMissingArch(probeOutput string) (string, bool) {
+	switch probeOutput {
+	case "missing", "missing:amd64":
+		return "amd64", true
+	case "missing:arm64":
+		return "arm64", true
+	default:
+		return "", false
+	}
+}
+
+func missingPayloadMessage(arch string) string {
+	if arch == "arm64" {
+		return "目标服务器为 Linux ARM64，此客户端未随附 ARM64 云端部署包；请使用包含 ARM64 部署包的构建，或按云端部署说明手动构建"
+	}
+	return "此客户端缺少云端部署包，请安装包含部署包的 Cage"
+}
+
+var sha256HexPattern = regexp.MustCompile("^[a-f0-9]{64}$")
+
+func openCloudPayload(payloadDir, arch string) (*os.File, int64, string, error) {
+	if arch != "amd64" && arch != "arm64" {
+		return nil, 0, "", failure("cloud_setup_failed", "不支持的服务器 CPU 架构")
+	}
+	payload := filepath.Join(payloadDir, "cloud-linux-"+arch+".tar")
+	sum, err := os.ReadFile(payload + ".sha256")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, 0, "", failure("payload_missing", missingPayloadMessage(arch))
+		}
+		return nil, 0, "", failure("payload_missing", "无法读取云端部署包校验文件，请检查 Cage 安装")
+	}
+	digest := strings.TrimSpace(string(sum))
+	if !sha256HexPattern.MatchString(digest) {
+		return nil, 0, "", failure("payload_missing", "云端部署包校验文件无效，请检查 Cage 安装")
+	}
+	file, err := os.Open(payload)
+	if err != nil {
+		return nil, 0, "", failure("payload_missing", "无法读取云端部署包，请检查 Cage 安装")
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		file.Close()
+		return nil, 0, "", failure("payload_missing", "云端部署包无效，请检查 Cage 安装")
+	}
+	return file, info.Size(), digest, nil
 }
 
 // SSH reads the archive as a stream. Report whole percentages without loading it into memory.
@@ -87,6 +136,10 @@ func (p *uploadProgress) Write(data []byte) (int, error) {
 }
 
 func cloudEntry(ctx context.Context, client *ssh.Client, p HostProfile, deploy bool, phase func(string)) ([]byte, error) {
+	return cloudEntryWithPayloadDir(ctx, client, p, deploy, phase, "")
+}
+
+func cloudEntryWithPayloadDir(ctx context.Context, client *ssh.Client, p HostProfile, deploy bool, phase func(string), payloadDir string) ([]byte, error) {
 	command, err := ServerEntryCommand(p)
 	if err != nil {
 		return nil, err
@@ -104,45 +157,40 @@ func cloudEntry(ctx context.Context, client *ssh.Client, p HostProfile, deploy b
 	if err != nil {
 		return nil, deploymentError(err)
 	}
-	switch string(out) {
-	case "missing":
+	if arch, ok := parseMissingArch(string(out)); ok {
 		if !deploy {
 			return nil, failure("deployment_required", "此主机尚未部署 Cage。部署将在 SSH 用户的目录中安装 Cage 和独立容器环境。")
 		}
-		binary, err := os.Executable()
+		if payloadDir == "" {
+			binary, err := os.Executable()
+			if err != nil {
+				return nil, err
+			}
+			payloadDir = filepath.Dir(binary)
+		}
+		file, size, digest, err := openCloudPayload(payloadDir, arch)
 		if err != nil {
 			return nil, err
 		}
-		payload := filepath.Join(filepath.Dir(binary), "cloud-linux-amd64.tar")
-		sum, err := os.ReadFile(payload + ".sha256")
-		digest := strings.TrimSpace(string(sum))
-		if err != nil || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(digest) {
-			return nil, failure("payload_missing", "此客户端缺少云端部署包，请安装包含部署包的 Cage")
-		}
-		file, err := os.Open(payload)
-		if err != nil {
-			return nil, failure("payload_missing", "无法读取云端部署包，请检查 Cage 安装")
-		}
 		defer file.Close()
-		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return nil, failure("payload_missing", "云端部署包无效，请检查 Cage 安装")
-		}
-		input := io.TeeReader(file, &uploadProgress{size: info.Size(), phase: phase})
+		input := io.TeeReader(file, &uploadProgress{size: size, phase: phase})
 		phase("cloud_upload_0")
 		if _, err = runSSH(client, lifecycleCommand(p, "install", digest), input); err != nil {
 			return nil, deploymentError(err)
 		}
-	case "manual", "managed":
-		if out, err := runSSH(client, lifecycleCommand(p, "entry"), nil); err == nil {
+	} else {
+		switch string(out) {
+		case "manual", "managed":
+			if out, err := runSSH(client, lifecycleCommand(p, "entry"), nil); err == nil {
+				return out, nil
+			}
+			phase("cloud_start")
+			if _, err := runSSH(client, lifecycleCommand(p, "start"), nil); err != nil {
+				return nil, deploymentError(err)
+			}
+		default:
 			return out, nil
 		}
-		phase("cloud_start")
-		if _, err := runSSH(client, lifecycleCommand(p, "start"), nil); err != nil {
-			return nil, deploymentError(err)
-		}
-	default:
-		return out, nil
 	}
 	phase("server_handshake")
 	for i := 0; i < 40; i++ {

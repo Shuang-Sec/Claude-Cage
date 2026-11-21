@@ -15,7 +15,7 @@ keywords: 云端 远程部署 VPS SSH 无KVM rootless 服务器 主机 指纹 �
 
 ## 准备服务器
 
-当前目标为 Linux x86_64，具备 systemd 用户服务、cgroup v2、rootless 用户命名空间、至少 65,536 个 subordinate UID/GID，以及 `/dev/fuse`、`/dev/net/tun`。普通 SSH 用户需要相应权限；还需 OpenSSH、curl、tar、sha256sum、iproute2 与 iptables 等基础工具。
+当前官方发行包默认内置 Linux x86_64 云端部署包；使用包含 ARM64 部署包的构建或手动原生构建也可支持 Linux ARM64（`aarch64`）服务器。两条路径均需 systemd 用户服务、cgroup v2、rootless 用户命名空间、至少 65,536 个 subordinate UID/GID，以及 `/dev/fuse`、`/dev/net/tun`。普通 SSH 用户需要相应权限；还需 OpenSSH、curl、tar、sha256sum、iproute2 与 iptables 等基础工具。
 
 用户管理器 `user@<UID>.service` 须委派 `cpu`、`memory`、`pids` 控制器。Ubuntu 22.04 等发行版默认不委派 `cpu`，部署预检会提示；由管理员添加含 `Delegate=cpu memory pids` 的 drop-in，执行 `systemctl daemon-reload` 后重新登录或重启该用户管理器。
 

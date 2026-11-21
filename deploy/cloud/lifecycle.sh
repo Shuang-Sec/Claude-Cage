@@ -33,10 +33,28 @@ delegated() {
     [[ " $controllers " == *" $controller "* ]] || return 1
   done
 }
+arch_info() {
+  case "$(uname -s)/$(uname -m)" in
+    Linux/x86_64) host_arch=amd64; docker_arch=x86_64 ;;
+    Linux/aarch64) host_arch=arm64; docker_arch=aarch64 ;;
+    *) return 1 ;;
+  esac
+}
+check_elf_arch() {
+  local header expected
+  [[ -f "$1" && ! -L "$1" ]] || return 1
+  header=$(od -An -tx1 -N 20 "$1" | tr -d ' \n\r\t')
+  case "$host_arch" in
+    amd64) expected='3e00' ;;
+    arm64) expected='b700' ;;
+    *) return 1 ;;
+  esac
+  [[ ${#header} -eq 40 && "${header:0:12}" == 7f454c460201 && "${header:36:4}" == "$expected" ]]
+}
 preflight() {
-  [[ $(uname -s) == Linux && $(uname -m) == x86_64 && $(id -u) != 0 ]] || exit 61
+  arch_info && [[ $(id -u) != 0 ]] || exit 61
   [[ -c /dev/fuse && -c /dev/net/tun && -f /sys/fs/cgroup/cgroup.controllers ]] || exit 62
-  for tool in newuidmap newgidmap iptables ip tar sha256sum systemctl flock; do command -v "$tool" >/dev/null || exit 62; done
+  for tool in newuidmap newgidmap iptables ip tar sha256sum systemctl flock od; do command -v "$tool" >/dev/null || exit 62; done
   systemctl --user show-environment >/dev/null || exit 63
   delegated || exit 77
   for map in /etc/subuid /etc/subgid; do
@@ -61,7 +79,7 @@ probe)
       exec "$binary" server-entry --json
     fi
   elif [[ "$exe" != cage ]]; then exit 66
-  else preflight; vacant; printf missing
+  else preflight; vacant; printf 'missing:%s' "$host_arch"
   fi ;;
 entry)
   if [[ "$exe" == cage ]] && installed; then binary="$root/bin/cage"; else binary=$(manual); fi
@@ -86,12 +104,34 @@ install)
   trap 'rm -rf -- "$stage"' EXIT
   cat > "$stage/payload.tar"
   (cd "$stage"; printf '%s  payload.tar\n' "$digest" | sha256sum -c --status -) || exit 69
-  printf '%s' "$digest" > "$root/kit-id"
   tar -xf "$stage/payload.tar" -C "$stage"
   rm "$stage/payload.tar"
+  # Validate archive binaries against the host CPU architecture before recording
+  # kit-id or creating target directories, so a mismatched kit exits 78 cleanly
+  # and retrying with the matching archive is never blocked by exit 65.
+  if [[ -f "$stage/engine-downloads" ]]; then
+    for name in cage mihomo; do
+      [[ -f "$stage/$name.gz" && ! -L "$stage/$name.gz" ]] || exit 78
+      gzip -dc "$stage/$name.gz" > "$stage/$name" || exit 69
+      check_elf_arch "$stage/$name" || exit 78
+    done
+  else
+    for name in cage mihomo; do
+      check_elf_arch "$stage/$name" || exit 78
+    done
+    mkdir -p "$stage/engine-tools"
+    docker_archives=0
+    for tgz in "$stage"/docker-*.tgz; do
+      [[ -f "$tgz" ]] || continue
+      docker_archives=$((docker_archives + 1))
+      tar -xzf "$tgz" --strip-components=1 -C "$stage/engine-tools" || exit 69
+    done
+    (( docker_archives > 0 )) || exit 69
+    check_elf_arch "$stage/engine-tools/docker" && check_elf_arch "$stage/engine-tools/dockerd" || exit 78
+  fi
+  printf '%s' "$digest" > "$root/kit-id"
   mkdir -p "$root/bin" "$root/engine/tools" "$root/engine/client" "$units"
   if [[ -f "$stage/engine-downloads" ]]; then
-    for name in cage mihomo; do gzip -dc "$stage/$name.gz" > "$stage/$name"; done
     mkdir -p "$root/downloads"
     while read -r checksum name url; do
       cached="$root/downloads/$name"
@@ -107,7 +147,7 @@ install)
           offset=$(stat -c %s "$cached.part" 2>/dev/null || echo 0)
           end=$((offset + 4194303))
           ok=false
-          for source in "$url" "https://mirrors.ustc.edu.cn/docker-ce/linux/static/stable/x86_64/$name" "https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable/x86_64/$name"; do
+          for source in "$url" "https://mirrors.ustc.edu.cn/docker-ce/linux/static/stable/$docker_arch/$name" "https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable/$docker_arch/$name"; do
             if curl -fsSL --connect-timeout 8 --max-time 90 --range "$offset-$end" -D "$stage/headers" -o "$stage/chunk" "$source"; then
               range=$(tr -d '\r' < "$stage/headers" | awk 'tolower($1)=="content-range:" {print $3}' | tail -1)
               if [[ "$range" =~ ^([0-9]+)-([0-9]+)/([0-9]+)$ ]]; then
@@ -136,7 +176,15 @@ install)
   done
   eng="$root/engine"
   if [[ ! -f "$eng/tools/.complete" ]]; then
-    for tgz in "$stage"/docker-*.tgz; do tar -xzf "$tgz" --strip-components=1 -C "$eng/tools"; done
+    if [[ ! -d "$stage/engine-tools" ]]; then
+      mkdir -p "$stage/engine-tools"
+      for tgz in "$stage"/docker-*.tgz; do
+        [[ -f "$tgz" ]] || continue
+        tar -xzf "$tgz" --strip-components=1 -C "$stage/engine-tools"
+      done
+      check_elf_arch "$stage/engine-tools/docker" && check_elf_arch "$stage/engine-tools/dockerd" || exit 78
+    fi
+    cp -a "$stage/engine-tools/." "$eng/tools/"
     touch "$eng/tools/.complete"
   fi
   [[ -f "$eng/daemon.json" ]] || printf '{}\n' > "$eng/daemon.json"
@@ -173,7 +221,7 @@ install)
       mirror=http://deb.debian.org
       best=0
       for site in http://deb.debian.org http://mirrors.ustc.edu.cn http://mirrors.nju.edu.cn; do
-        rate=$(curl -fsSL --range 0-131071 --max-time 4 -o /dev/null -w '%{speed_download}' "$site/debian/dists/trixie/main/binary-amd64/Packages.xz") || continue
+        rate=$(curl -fsSL --range 0-131071 --max-time 4 -o /dev/null -w '%{speed_download}' "$site/debian/dists/trixie/main/binary-$host_arch/Packages.xz") || continue
         rate=${rate%%.*}
         if [[ "$rate" =~ ^[0-9]+$ ]] && ((rate > best)); then mirror=$site; best=$rate; fi
       done
@@ -189,6 +237,7 @@ install)
   fi
   [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
   "$docker" image inspect "$image" >/dev/null || exit 71
+  [[ $("$docker" image inspect --format '{{.Os}}/{{.Architecture}}' "$image") == "linux/$host_arch" ]] || exit 78
   cage="$root/bin/cage"
   [[ -e "$config" ]] || "$cage" init >/dev/null
   printf '{"engine":"docker","executable":"%s","socket":"%s","image":"%s","cpus":2,"memory_bytes":4294967296}\n' "$docker" "$DOCKER_HOST" "$image" | "$cage" container-configure --json >/dev/null

@@ -6,13 +6,13 @@
 
 ## 从 Cage 侧栏部署
 
-用普通 SSH 用户连接下文列出的 Linux amd64 主机。首次部署使用空的配置目录，用户核验指纹并点击「部署并连接」后，桌面端传输与客户端同版本的 Linux 服务端、代理核心和安装脚本。服务器下载并校验容器引擎和固定摘要的 Debian 基础镜像，执行与本机环境共用的工具安装脚本。服务器在配置目录的 `cloud-host/` 下保存程序和私有引擎，在 systemd 用户目录注册以配置路径区分的服务。工作台就绪后即可创建或解锁服务器上的 Cage 账户。再次连接会沿用该实例，服务停止时会自动启动。部署中断后可用同一安装包重试。
+用普通 SSH 用户连接下文列出的 Linux 主机（默认发行包内置 `amd64` 部署包；包含 `arm64` 部署包的构建或私有离线包也可按远端架构自动匹配 `aarch64`）。首次部署使用空的配置目录，用户核验指纹并点击「部署并连接」后，桌面端按远端架构传输与客户端同版本的 Linux 服务端、代理核心和安装脚本。服务器下载并校验容器引擎和固定摘要的 Debian 基础镜像，执行与本机环境共用的工具安装脚本。服务器在配置目录的 `cloud-host/` 下保存程序和私有引擎，在 systemd 用户目录注册以配置路径区分的服务。工作台就绪后即可创建或解锁服务器上的 Cage 账户。再次连接会沿用该实例，服务停止时会自动启动。部署中断后可用同一安装包重试。
 
-桌面构建自动生成现场安装所需的材料。制作可选的私有离线包时，先准备 Linux amd64 的 Cage 后端、下文构建的完整镜像目录和两份校验过的 Docker 存档。设置 `CAGE_SERVER_BINARY`、`CAGE_GUEST_BUILD`、`CAGE_DOCKER_DOWNLOADS` 后运行 `bash deploy/cloud/pack-kit.sh`。用 `CAGE_CLOUD_KIT` 指定归档绝对路径。桌面程序按需从磁盘流式上传。
+桌面构建默认只生成 `cloud-linux-amd64.tar`，以控制应用内更新包体积；需要同时或单独生成 ARM64 现场部署包时，可在 `scripts/bundle-cloud-kit.mjs` 传入 `--arch arm64` 或 `--arch all`（或设置 `CAGE_CLOUD_KIT_ARCHES`）。制作可选的私有离线包时，先准备同架构的 Cage 后端、下文构建的完整镜像目录和两份校验过的 Docker 存档，设置 `CAGE_SERVER_BINARY`、`CAGE_GUEST_BUILD`、`CAGE_DOCKER_DOWNLOADS`（ARM64 另设 `CAGE_CLOUD_ARCH=arm64`）后运行 `bash deploy/cloud/pack-kit.sh`，脚本会强制校验服务端 ELF、Mihomo、Docker 存档与客体镜像架构一致。用 `CAGE_CLOUD_KIT`（或 `CAGE_CLOUD_KIT_ARM64`）指定归档绝对路径，桌面程序按需从磁盘流式上传。
 
 ## 服务器前提
 
-当前构建基线为 Linux x86_64、cgroup v2、systemd 用户服务及 rootless Docker 29.9.1。服务器无需 KVM。运行用户须有可用的多 UID/GID 用户命名空间、至少 65,536 个 subordinate UID/GID，以及可访问的 `/dev/fuse`、`/dev/net/tun`。`newuidmap`、`newgidmap` 可通过发行版的 setuid 或文件 capability 实现映射。
+当前官方 CI 与默认发行包基线为 Linux x86_64；手动构建与显式 ARM64 部署包也支持 Linux aarch64，两条路径均需 cgroup v2、systemd 用户服务及 rootless Docker 29.9.1。服务器无需 KVM。运行用户须有可用的多 UID/GID 用户命名空间、至少 65,536 个 subordinate UID/GID，以及可访问的 `/dev/fuse`、`/dev/net/tun`。`newuidmap`、`newgidmap` 可通过发行版的 setuid 或文件 capability 实现映射。未加载 `br_netfilter` 模块的云内核缺少 `/proc/sys/net/bridge/bridge-nf-call-iptables`，[cage-container-engine.service](cage-container-engine.service) 通过 `DOCKER_IGNORE_BR_NETFILTER_ERROR=1` 兼容临时构建桥接网络，同时继续保持 `--userland-proxy=false --bridge=none`。
 
 宿主需提供 OpenSSH、curl、tar、sha256sum、iproute2 与 iptables；Cage 服务端不依赖 GTK 或 WebKit。部署预检要求 `user@<UID>.service` 委派 `cpu`、`memory`、`pids`（读不到用户管理器 cgroup 时不判定），实际运行还会检查父层资源上限。缺少前提时应修复服务器配置，不能通过 `--privileged`、宿主网络、宿主 PID、Docker socket 挂载或整个宿主 cgroup 的可写绑定启动工作环境。
 
@@ -67,7 +67,7 @@ cage_engine="$HOME/.claude-cage/container-engine/tools/docker"
 
 先从同一份源码构建 Linux Cage 后端：`make cage GOOS=linux GOARCH=amd64 CGO_ENABLED=0`。构建会生成工作台资产及 `_output/bin/cage`；不运行发布或版本修改流程。
 
-Linux ARM64（aarch64）服务器可在本机原生构建：后端改用 `GOARCH=arm64`，并自备 rootless Docker 与 ARM64 的 Mihomo，`build-guest.sh` 接受 `aarch64`，基础镜像为同一固定 digest 的多平台清单。项目 CI 与桌面端一键部署只覆盖 amd64；ARM64 构建由社区实测（[#449](https://github.com/Lee-xeo/Claude-Cage/issues/449)），未纳入官方验证，产物不得与 amd64 的发行文件混用。
+Linux ARM64（aarch64）服务器可在本机原生构建：后端改用 `GOARCH=arm64`，Docker 29.9.1 的 ARM64 静态包与校验摘要已收录在 [runtime-artifacts.json](runtime-artifacts.json) 的 `platforms.linux-arm64`，Mihomo 可使用 `bash scripts/fetch-linux-proxy-core.sh --arch arm64` 拉取校验，`build-guest.sh` 接受 `aarch64`，基础镜像为同一固定 digest 的多平台清单。项目 CI 与默认桌面发行包只内置 amd64 部署包；ARM64 构建与端到端脚本路径由社区实测（[#449](https://github.com/Lee-xeo/Claude-Cage/issues/449)），未纳入官方 CI 验证，产物不得与 amd64 发行文件混用（`pack-kit.sh` 与 `lifecycle.sh` 均会核验 ELF 与镜像架构）。
 
 通过 `Dockerfile.guest` 构建基础层，再创建独立的镜像构建容器。构建容器不挂载项目、个人主目录、代理配置或账户；安装下载使用单独的构建网络。默认 Debian 镜像已经固定 digest，APT 继续验证发行版签名。若部署网络需要镜像站，只调整构建阶段的 Debian 软件源，保留签名验证；基础层和完整镜像提交前均恢复 `deb.debian.org` 官方源，以符合运行环境的维护下载来源限制。
 
@@ -111,7 +111,7 @@ exec /sbin/init
 
 ## 安装并连接控制服务
 
-将同一次构建的 Cage 后端与校验过的 Linux Mihomo 放到 `~/.local/lib/cage/`，分别命名为 `cage`、`mihomo`。Mihomo 的固定下载来源和校验沿用 `scripts/fetch-linux-proxy-core.sh`。
+将同一次构建的 Cage 后端与校验过的同架构 Linux Mihomo 放到 `~/.local/lib/cage/`，分别命名为 `cage`、`mihomo`。Mihomo 的固定下载来源和校验沿用 `scripts/fetch-linux-proxy-core.sh`（ARM64 传 `--arch arm64`）。
 
 下面的示例从 `build-guest.sh` 输出的 `Artifacts` 目录读取 `image-id`。如果在另一台机器构建，先把该目录中的 `image-id`、`cage-guest.tar`、`SHA256SUMS` 复制到服务器；示例会校验归档并加载到私有引擎。
 
@@ -182,6 +182,6 @@ systemctl --user enable --now cage-server.service
 
 ## 实机验证范围
 
-普通无 KVM VPS 上的 rootless Docker 已完成 systemd、FUSE/SSHFS、受控网络、资源父层、持久化与工作台真实操作验证。Podman 尚未实测，其他发行版和 ARM64 也不在本轮结论内。
+普通无 KVM VPS 上的 rootless Docker 已完成 systemd、FUSE/SSHFS、受控网络、资源父层、持久化与工作台真实操作验证。Podman 与其他发行版尚未实测；Linux ARM64 云主机已完成社区实机验证，尚未纳入官方 CI 验收基线。
 
 构建脚本已检查 shell 语法，并实际运行到独立父 slice、网络、固定 Debian 基底构建、systemd 与共同工具安装入口；完整工具安装、身份清理、镜像检查和导出分别完成了真实验证。整段自动脚本未从头到尾重复执行完毕。测试用户未开启 linger，也未执行服务器重启，因此无人登录常驻与重启恢复仍需单独验收。
